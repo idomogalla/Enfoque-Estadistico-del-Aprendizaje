@@ -1,0 +1,633 @@
+---
+title: "Aplicación del algoritmo Expectation-Maximization"
+author: "Ana Victoria Dominguez, Hugo Granchetti, Ignacio Monteros Domogalla"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    toc_float: true
+    toc_collapsed: true
+    number_sections: false
+    self_contained: true
+    theme: united
+    code_folding: hide
+    df_print: paged
+---
+
+# Dataset
+
+https://www.kaggle.com/code/tanmay111999/heart-failure-prediction-cv-score-90-5-models/input
+
+# Librerías
+
+```{r message=FALSE, warning=FALSE}
+# Instalamos librerías necesarias
+packages <- c("tidyverse", "mclust", "GGally", "poLCA", "kamila", 
+              "factoextra", "gridExtra", "caret", "Amelia", "VIM", 
+              "missForest", "Metrics")
+new_packages <- packages[!(packages %in% installed.packages()[,"Package"])]
+if(length(new_packages)) install.packages(new_packages)
+
+# Cargamos librerías
+library(tidyverse)
+library(mclust)
+library(GGally)
+library(factoextra)
+library(caret)
+library(cluster)
+library(poLCA)
+library(Amelia)
+library(VIM)
+library(missForest)
+library(Metrics)
+library(kamila)
+library(tidyverse)
+library(gridExtra)
+
+select <- dplyr::select
+select_if <- dplyr::select_if
+rename <- dplyr::rename
+filter <- dplyr::filter
+mutate <- dplyr::mutate
+count <- dplyr::count
+```
+
+# Importación y exploración del dataset
+
+```{r}
+setwd(getwd())
+heart <- read.csv("heart.csv")
+```
+
+```{r}
+colSums(is.na(heart))
+```
+
+
+```{r}
+# Estadística Descriptiva de variables continuas
+heart_long <- heart %>%
+  select(HeartDisease, Age, RestingBP, Cholesterol, MaxHR, Oldpeak) %>%
+  pivot_longer(cols = -HeartDisease, names_to = "Variable", values_to = "Value")
+
+ggplot(heart_long, aes(x = factor(HeartDisease),
+                    y = Value,
+                    fill = factor(HeartDisease))) +
+  geom_boxplot(alpha = 0.7) +
+  facet_wrap(~ Variable, scales = "free_y") +
+  labs(title = "Variables continuas según enfermedad cardíaca",
+       x = "Enfermedad cardíaca (0 = Normal, 1 = Enfermedad cardíaca)") +
+  guides(fill = "none") +
+  theme_minimal(base_size = 13)
+```
+
+# Preparación del dataset
+
+```{r}
+# Seleccionamos sólo variables predictoras continuas a los efectos pedagógicos, para poder usar GMM
+# Hacemos de cuenta además de que no contamos con la variable heart_disease
+heart_cont <- heart %>%
+  select(Age, RestingBP, Cholesterol, MaxHR, Oldpeak)
+
+# Reemplazamos valores nulos en edad, presión arterial y colesterol por NA
+heart_cont <- heart_cont %>%
+  mutate(across(c(Age, RestingBP, Cholesterol), ~ na_if(.x, 0)))
+
+# Eliminamos filas con NA
+heart_cont <- heart_cont %>% drop_na()
+
+# heart_cont <- heart_cont %>%
+#   mutate(
+#     Oldpeak = log(Oldpeak + 1),
+#   )
+
+# Estandarizamos
+heart_scaled <- scale(heart_cont)
+```
+
+# Aplicación del modelo
+
+```{r, results = "hide"}
+# Aplicamos E-M con la librería Mclust, y forzamos dos clusters
+modelo <- Mclust(heart_scaled, G = 2)
+
+```
+
+```{r}
+summary(modelo)
+```
+
+
+```{r}
+# Guardamos los clusters
+clusters <- modelo$classification
+```
+
+# Visualización e interpretación de resultados
+
+```{r}
+# Variables a visualizar (Indices de columnas: 1=Age, 4=MaxHR)
+vars_to_plot <- c(1, 4)
+
+# A. Entrenar el modelo forzando G=2 y la geometría específica
+fit_temp <- Mclust(heart_scaled, G = 2, modelNames = "VEV", verbose = FALSE)
+
+# B. Graficar usando la función plot nativa de mclust
+# Le pasamos el objeto 'fit_temp' entero, y él se encarga de extraer lo que necesita.
+# 'addEllipses = TRUE' asegura que se vean las formas.
+plot(fit_temp,
+    what = "classification",
+    dimens = vars_to_plot,
+    main = paste("Geometría: VEV"),
+    col = hcl.colors(2, "Dark 2"),
+    addEllipses = TRUE)
+
+legend("bottomright",
+    legend = paste("Subgrupo", 1:2),
+    fill = hcl.colors(2, "Dark 3"),
+    title = "Clusters",
+    bty = "n", # Quita el borde de la caja para que quede más limpio
+    cex = 0.8)
+```
+
+```{r}
+# Enfermedad cardíaca real por cluster
+heart <- heart %>%
+  mutate(across(c(Age, RestingBP, Cholesterol), ~ na_if(.x, 0)))
+heart <- heart %>% drop_na()
+table(real_outcome = heart$HeartDisease, cluster = clusters)
+prop.table(table(heart$HeartDisease, clusters), 2)
+```
+
+```{r}
+# Graficamos correlaciones de variables según clusters
+heart_plot <- as.data.frame(heart_scaled)
+heart_plot$cluster <- factor(clusters)
+
+ggpairs(heart_plot,
+        columns = 1:6,
+        aes(color = cluster, alpha = 0.6))
+```
+
+# Bonus: Checkeamos los clusters que Mclust encontraría por defecto
+
+(Tener en cuenta que sólo estamos utilizando algunas variables seleccionadas)
+
+```{r, results = "hide"}
+# Para visualizar número óptimo de clusters que eligiría Mclust por defecto
+bic <- mclustBIC(heart_scaled)
+```
+
+```{r}
+plot(bic)
+```
+
+```{r, results = "hide"}
+# Aplicamos E-M con la librería Mclust, dejando que elija el número de clusters
+modelo2 <- Mclust(heart_scaled)
+```
+
+```{r}
+summary(modelo2)
+```
+
+```{r}
+# Guardamos los clusters
+clusters2 <- modelo2$classification
+```
+
+```{r}
+# Enfermedad cardíaca real por cluster
+table(real_outcome = heart$HeartDisease, cluster = clusters2)
+prop.table(table(heart$HeartDisease, clusters2), 2)
+```
+
+```{r}
+# Graficamos correlaciones de variables según clusters
+heart_plot2 <- as.data.frame(heart_scaled)
+heart_plot2$cluster <- factor(clusters2)
+
+ggpairs(heart_plot2,
+        columns = 1:6, # Changed from 1:7 to 1:6
+        aes(color = cluster, alpha = 0.6))
+```
+
+# Otros usos de Expectation-Maximization
+
+Hasta aquí vimos cómo usar EM para agrupar variables numéricas (GMM). Pero, ¿qué pasa si tenemos categorías o datos mixtos? ¿O si queremos predecir en lugar de agrupar? A continuación, expandimos el uso de algoritmos basados en EM.
+
+## LCA (Latent Class Analysis)
+Cuando nuestras variables no son números (como la edad o presión) sino categorías (como "Tipo de dolor" o "Resultados de ECG"), GMM no funciona. Aquí usamos LCA, que busca grupos basándose en patrones de respuestas categóricas.
+```{r}
+# Seleccionamos variables categóricas y las convertimos a enteros positivos
+heart_cat <- heart %>%
+  select(Sex, ChestPainType, RestingECG, ExerciseAngina, ST_Slope, FastingBS) %>%
+  mutate(across(where(is.character), as.factor)) %>%
+  mutate(across(where(is.factor), as.numeric)) %>%
+  mutate(FastingBS = FastingBS + 1)
+
+# Definir fórmula y ejecutar modelo
+set.seed(123)
+f <- cbind(Sex, ChestPainType, RestingECG, ExerciseAngina, ST_Slope, FastingBS) ~ 1
+lca_model <- poLCA(f, heart_cat, nclass = 2, nrep = 10, verbose = FALSE, graphs = TRUE)
+
+# Asignar Clusters al dataset original
+clusters_lca <- lca_model$predclass
+heart$LCA_Cluster <- factor(clusters_lca)
+
+#  Preparación de datos para el Gráfico Avanzado
+plot_data <- heart %>%
+  count(LCA_Cluster, HeartDisease) %>%
+  group_by(LCA_Cluster) %>%
+  mutate(prop = n / sum(n)) %>%
+  ungroup() %>%
+  mutate(label_text = paste0("n=", n, "\n(", round(prop * 100, 1), "%)"))
+
+# Cálculo de métrica de Captura (Recall) para el título
+cluster_riesgo <- plot_data %>% 
+  filter(HeartDisease == 1) %>% 
+  arrange(desc(n)) %>% 
+  slice(1) %>% 
+  pull(LCA_Cluster)
+
+# Calculamos cuántos enfermos atrapamos en ese cluster vs el total
+total_enfermos <- sum(heart$HeartDisease == 1)
+enfermos_capturados <- plot_data %>% 
+  filter(LCA_Cluster == cluster_riesgo & HeartDisease == 1) %>% 
+  pull(n)
+recall <- (enfermos_capturados / total_enfermos) * 100
+
+# Visualización
+ggplot(plot_data, aes(x = factor(LCA_Cluster), y = n, fill = factor(HeartDisease))) +
+  geom_col(position = "fill", width = 0.7) + 
+  
+  # Etiquetas de datos dentro de las barras
+  geom_text(aes(label = label_text), 
+            position = position_fill(vjust = 0.5), 
+            color = "white", fontface = "bold", size = 5) +
+  
+  scale_fill_manual(values = c("#4daf4a", "#e41a1c"), 
+                    labels = c("0: Sano", "1: Enfermo"),
+                    name = "Estado Real") +
+  
+  labs(title = paste0("Calidad del Modelo LCA (Captura de Enfermos: ", round(recall, 1), "%)"),
+       x = "Cluster Detectado por EM (LCA)",
+       y = "Proporción") +
+  theme_minimal()
+```
+```{r}
+# Creamos una lista para recordar qué número es qué categoría
+mapa_categorias <- list(
+  Sex = levels(as.factor(heart$Sex)),
+  ChestPain = levels(as.factor(heart$ChestPainType)),
+  ECG = levels(as.factor(heart$RestingECG)),
+  ExAngina = levels(as.factor(heart$ExerciseAngina)),
+  Slope = levels(as.factor(heart$ST_Slope)),
+  FastingBS = c("0 (<120)", "1 (>120)")
+)
+
+print("REFERENCIA DE CATEGORÍAS (Orden 1, 2, 3...):")
+print(mapa_categorias)
+```
+```{r}
+# Definimos cuántos clusters queremos probar
+k_values <- 1:8
+
+# Creamos un data frame vacío para guardar los resultados
+bic_results <- data.frame(K = k_values, BIC = NA)
+
+# Corremos el modelo dentro de un bucle
+# Usamos tryCatch para evitar que un error pare todo el proceso
+print("Probando diferentes números de clusters...")
+
+for (i in seq_along(k_values)) {
+  k <- k_values[i]
+  
+  # Entrenamos el modelo temporalmente
+  set.seed(123)
+  # nrep=5 para que sea rápido, en el final usaremos más
+  mod_temp <- poLCA(f, heart_cat, nclass = k, nrep = 5, verbose = FALSE, graphs = FALSE)
+  
+  # Guardamos el BIC
+  bic_results$BIC[i] <- mod_temp$bic
+}
+
+# Visualizamos el "Codo" (Scree Plot)
+ggplot(bic_results, aes(x = K, y = BIC)) +
+  geom_line(color = "steelblue", size = 1) +
+  geom_point(color = "steelblue", size = 3) +
+  geom_text(aes(label = round(BIC, 0)), vjust = -0.5) +
+  scale_x_continuous(breaks = k_values) +
+  labs(title = "Selección de Clusters por Criterio BIC",
+       x = "Número de Clases Latentes (Clusters)",
+       y = "BIC (Menor es mejor)") +
+  theme_minimal()
+```
+
+## Algoritmo Kamila (Datos Mixtos)
+En la vida real, los datos suelen ser una mezcla de números y categorías. Kamila es un algoritmo robusto que combina la lógica de GMM y K-Means para manejar ambos tipos de datos simultáneamente.
+
+```{r}
+heart_clean <- heart %>%
+  mutate(across(c(Age, RestingBP, Cholesterol), ~ na_if(.x, 0))) %>%
+  drop_na() 
+
+# A. Dataframe de Continuas (Escaladas)
+con_vars <- heart_clean %>%
+  select(Age, MaxHR, Oldpeak) %>%
+  scale() %>%
+  as.data.frame()
+
+# B. Dataframe de Factores (Categóricas)
+cat_vars <- heart_clean %>%
+  select(ChestPainType, ST_Slope, ExerciseAngina) %>%
+  mutate(across(everything(), as.factor)) %>%
+  as.data.frame()
+
+# Entrenamiento del Modelo KAMILA
+set.seed(123)
+print("Entrenando modelo KAMILA (Equivalente robusto a EM)...")
+
+# numInit = 10 (Inicia 10 veces y se queda con el mejor, como nrep en poLCA)
+kamila_res <- kamila(conVar = con_vars, 
+                     catFactor = cat_vars, 
+                     numClust = 2, 
+                     numInit = 10)
+
+# Asignación de Clusters
+# El resultado está en $finalMemb
+clusters_mixed <- kamila_res$finalMemb
+heart_clean$Mixed_Cluster <- factor(clusters_mixed)
+
+print("¡Modelo entrenado exitosamente!")
+
+# Gráfico A: Boxplots (Continuas)
+p_cont <- heart_clean %>%
+  select(Mixed_Cluster, Age, MaxHR, Oldpeak) %>%
+  pivot_longer(-Mixed_Cluster, names_to = "Variable", values_to = "Valor") %>%
+  ggplot(aes(x = Mixed_Cluster, y = Valor, fill = Mixed_Cluster)) +
+  geom_boxplot(alpha = 0.7, show.legend = FALSE) +
+  facet_wrap(~Variable, scales = "free_y") +
+  scale_fill_manual(values = c("orange", "purple")) +
+  labs(title = "Perfil Numérico", x = NULL) +
+  theme_minimal()
+
+# Gráfico B: Barras (Categóricas) - AQUÍ FALLABA
+p_cat <- heart_clean %>%
+  select(Mixed_Cluster, ST_Slope, ExerciseAngina, ChestPainType) %>%
+  pivot_longer(-Mixed_Cluster, names_to = "Variable", values_to = "Categoria") %>%
+  count(Mixed_Cluster, Variable, Categoria) %>%
+  group_by(Mixed_Cluster, Variable) %>%
+  mutate(prop = n / sum(n)) %>%
+  ggplot(aes(x = Mixed_Cluster, y = prop, fill = Categoria)) +
+  geom_col(position = "fill") +
+  facet_wrap(~Variable) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "Perfil Categórico", y = "%", x = "Cluster") +
+  theme_minimal()
+
+# Mostrar Dashboard
+grid.arrange(p_cont, p_cat, nrow = 2)
+
+# Preparamos datos con dplyr explícito
+plot_data_mix <- heart_clean %>%
+  count(Mixed_Cluster, HeartDisease) %>%
+  group_by(Mixed_Cluster) %>%
+  mutate(prop = n / sum(n)) %>%
+  ungroup() %>%
+  mutate(label_text = paste0(n, "\n", round(prop * 100, 1), "%"))
+
+# Calculamos Recall (Sensibilidad)
+cluster_riesgo_mix <- plot_data_mix %>% 
+  filter(HeartDisease == 1) %>% 
+  arrange(desc(n)) %>% slice(1) %>% pull(Mixed_Cluster)
+
+total_enfermos <- sum(heart_clean$HeartDisease == 1)
+capturados_mix <- plot_data_mix %>% 
+  filter(Mixed_Cluster == cluster_riesgo_mix & HeartDisease == 1) %>% pull(n)
+recall_mix <- (capturados_mix / total_enfermos) * 100
+
+# Gráfico Final
+ggplot(plot_data_mix, aes(x = factor(Mixed_Cluster), y = n, fill = factor(HeartDisease))) +
+  geom_col(position = "fill", width = 0.6) +
+  
+  geom_text(aes(label = label_text), 
+            position = position_fill(vjust = 0.5), 
+            color = "gray10", fontface = "bold", size = 4.5) +
+  
+  scale_fill_manual(values = c("#A8D5BA", "#F28482"), 
+                    labels = c("Sano", "Enfermo"), name = "Estado Real") +
+  
+  labs(title = paste0("Modelo Mixto KAMILA (Captura: ", round(recall_mix, 1), "%)"),
+       subtitle = "Algoritmo robusto para datos heterogéneos",
+       x = "Clusters Mixtos Detectados", y = NULL) +
+  theme_minimal()
+```
+
+```{r}
+# Probamos desde 1 para ver el "piso" del modelo
+k_range <- 1:15
+log_liks <- numeric(length(k_range))
+
+print("Buscando el número óptimo de clusters...")
+
+set.seed(123)
+for (i in seq_along(k_range)) {
+  k <- k_range[i]
+  # Si llegara a fallar, el tryCatch evita que se pare todo el loop
+  try({
+    temp_model <- kamila(conVar = con_vars, 
+                         catFactor = cat_vars, 
+                         numClust = k, 
+                         numInit = 5,
+                         verbose = FALSE)
+    log_liks[i] <- temp_model$finalLogLik
+  }, silent = TRUE)
+}
+
+# Visualizamos
+elbow_data <- data.frame(K = k_range, LogLik = log_liks)
+
+# Filtramos por si k=1 dio error (quedaría en 0)
+elbow_data <- elbow_data %>% filter(LogLik != 0)
+
+ggplot(elbow_data, aes(x = K, y = LogLik)) +
+  geom_line(color = "darkcyan", size = 1) +
+  geom_point(color = "darkcyan", size = 3) +
+  scale_x_continuous(breaks = k_range) +
+  labs(title = "Método del Codo (Kamila)",
+       x = "Número de Clusters (K)",
+       y = "Log-Likelihood (Mayor es mejor)") +
+  theme_minimal()
+```
+
+
+## K-Means vs GMM (Hard vs Soft Clustering)
+Hasta ahora hemos usado EM para encontrar grupos. Pero, ¿qué pasa cuando llega un dato nuevo? Aquí comparamos dos filosofías:
+
+K-Means (Hard Clustering): Asigna un punto a un solo grupo de forma rígida (geométrica).
+
+GMM (Soft Clustering): Calcula la probabilidad de pertenencia (estadística).
+
+```{r}
+# Seleccionamos solo las variables puramente numéricas para una comparación justa
+df_num <- heart %>% 
+  select_if(is.numeric) %>% 
+  scale() %>% 
+  as.data.frame()
+
+# Guardamos la etiqueta real para validar al final (External Validation)
+real_labels <- heart$HeartDisease 
+
+set.seed(123)
+
+# Split 80/20
+index <- createDataPartition(y = real_labels, p = 0.8, list = FALSE)
+
+train_data <- df_num[index, ]
+test_data  <- df_num[-index, ]
+
+# Etiquetas reales para el test (para medir éxito real)
+test_real_labels <- real_labels[-index]
+
+# Fijamos k=2 como pediste
+K_GROUPS <- 2
+
+# --- Modelo A: K-Means ---
+# nstart=25 hace que corra 25 veces y se quede con el mejor inicio (evita óptimos locales)
+kmeans_model <- kmeans(train_data, centers = K_GROUPS, nstart = 25)
+
+# --- Modelo B: GMM (EM) ---
+# modelNames="VVV" permite elipses libres (máxima flexibilidad)
+gmm_model <- Mclust(train_data, G = K_GROUPS, verbose = FALSE)
+
+
+# --- Predicción K-Means ---
+# Función auxiliar para encontrar el centroide más cercano
+predict_kmeans_custom <- function(model, data) {
+  centers <- model$centers
+  # Calculamos distancia de cada punto a los 2 centros
+  dists <- as.matrix(dist(rbind(centers, data)))
+  # Recortamos la matriz para quedarnos solo con (Puntos vs Centros)
+  dists <- dists[-c(1:nrow(centers)), 1:nrow(centers)]
+  # Asignamos al cluster de distancia mínima
+  apply(dists, 1, which.min)
+}
+
+kmeans_pred <- predict_kmeans_custom(kmeans_model, test_data)
+
+# --- Predicción GMM ---
+# GMM calcula la probabilidad posterior
+gmm_pred_obj <- predict(gmm_model, newdata = test_data)
+gmm_pred <- gmm_pred_obj$classification
+
+# A) Cohesión (Silhouette) - ¿Qué tan bien definidos están los grupos?
+sil_km <- summary(silhouette(kmeans_pred, dist(test_data)))$avg.width
+sil_gmm <- summary(silhouette(gmm_pred, dist(test_data)))$avg.width
+
+# B) Ajuste Matemático (Inercia vs LogLik)
+# Para Kmeans calculamos la Suma de Errores Cuadráticos en Test (WSS)
+centers_km <- kmeans_model$centers
+wss_test <- sum(rowSums((test_data - centers_km[kmeans_pred, ])^2))
+
+# Para GMM obtenemos el Log-Likelihood en Test (qué tan probable es el dato nuevo)
+loglik_test <- sum(log(gmm_pred_obj$z[cbind(seq_along(gmm_pred), gmm_pred)]))
+
+# C) Validación Externa (La prueba de fuego)
+# ¿Qué modelo se acercó más a la realidad (Enfermo/Sano)?
+# Usamos Adjusted Rand Index (ARI). 1 = Perfecto, 0 = Aleatorio.
+ari_km <- mclust::adjustedRandIndex(kmeans_pred, test_real_labels)
+ari_gmm <- mclust::adjustedRandIndex(gmm_pred, test_real_labels)
+
+
+# Dataframe resumen
+resultados <- data.frame(
+  Metrica = c("Silhouette (Definición)", "Adjusted Rand Index (Realidad)", "Métrica Interna"),
+  KMeans = c(round(sil_km, 3), round(ari_km, 3), paste("WSS:", round(wss_test, 1))),
+  GMM_EM = c(round(sil_gmm, 3), round(ari_gmm, 3), paste("LogLik:", round(loglik_test, 1)))
+)
+
+print(resultados)
+
+# Visualización PCA
+p1 <- fviz_cluster(list(data = test_data, cluster = kmeans_pred), geom = "point", 
+                   ellipse.type = "convex", main = "K-Means (Test)", ggtheme = theme_minimal())
+p2 <- fviz_cluster(list(data = test_data, cluster = gmm_pred), geom = "point", 
+                   ellipse.type = "norm", main = "GMM/EM (Test)", ggtheme = theme_minimal())
+
+gridExtra::grid.arrange(p1, p2, ncol = 2)
+```
+
+## Imputación de Datos: "Romper para Aprender"
+Finalmente, usamos la lógica EM para algo crucial: reparar datos perdidos. Vamos a borrar intencionalmente datos y ver quién los recupera mejor:
+
+* Amelia (EM): Usa la distribución global de los datos.
+
+* k-NN (VIM): Usa a los vecinos más cercanos.
+
+```{r}
+cols_to_remove <- c("HeartDisease")
+
+df_truth <- heart %>% 
+  select_if(is.numeric) %>%
+  select(-any_of(cols_to_remove)) %>%
+  as.data.frame()
+
+# Verificamos qué columnas quedaron para estar seguros
+cat("Columnas seleccionadas para el experimento:\n")
+print(names(df_truth))
+
+set.seed(123)
+df_miss <- prodNA(df_truth, noNA = 0.2)
+na_mask <- is.na(df_miss)
+
+# --- AMELIA (EM) ---
+# Aumentamos 'empri' a 0.05 * N (5% del tamaño de la muestra). 
+# Esto rompe la colinealidad y fuerza la convergencia.
+n_rows <- nrow(df_miss)
+em_output <- amelia(df_miss, m = 1, p2s = 0, empri = 0.1 * n_rows)
+
+# Verificación de seguridad
+if(is.null(em_output$imputations$imp1)) {
+  stop("Amelia falló incluso con empri. Intenta aumentar empri a 0.1 * n_rows")
+}
+df_em <- em_output$imputations$imp1
+
+# --- k-NN (VIM) ---
+df_knn <- kNN(df_miss, k = 5, imp_var = FALSE) 
+
+calc_rmse_na <- function(true_df, imp_df, mask) {
+  rmse(true_df[mask], imp_df[mask])
+}
+
+error_em  <- calc_rmse_na(df_truth, df_em, na_mask)
+error_knn <- calc_rmse_na(df_truth, df_knn, na_mask)
+
+cat("=== RESULTADOS RECONSTRUCCIÓN ===\n")
+cat("Error EM (Amelia):", round(error_em, 4), "\n")
+cat("Error k-NN (VIM): ", round(error_knn, 4), "\n")
+
+if(error_em < error_knn) {
+  cat("-> GANADOR: EM (Amelia)\n")
+} else {
+  cat("-> GANADOR: k-NN (VIM)\n")
+}
+
+col_name <- "RestingBP"
+idx_na <- which(is.na(df_miss[[col_name]]))
+
+df_plot <- data.frame(
+  Real = df_truth[idx_na, col_name],
+  EM   = df_em[idx_na, col_name],
+  KNN  = df_knn[idx_na, col_name]
+) %>% 
+  pivot_longer(cols = everything(), names_to = "Metodo", values_to = "Valor")
+
+p1 <- ggplot(df_plot, aes(x = Valor, fill = Metodo)) +
+  geom_density(alpha = 0.4) +
+  theme_minimal() +
+  labs(title = paste("Recuperación de:", col_name), x = "Nivel de Colesterol")
+
+print(p1)
+```
+
